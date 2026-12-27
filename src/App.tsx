@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AdminScreen } from './admin/AdminScreen';
 import { Storefront } from './components/Storefront';
-import { CATALOG_VERSION, normalizeCategory, seedProducts } from './data/products';
+import { CATALOG_VERSION, isLegacyCatalogPhoto, normalizeCategory, seedProducts } from './data/products';
 import type { Banner, CartLine, Offer, Order, Product } from './types';
 
 const defaultBanners: Banner[] = [
@@ -45,15 +45,27 @@ function loadCatalog(): Product[] {
   const stored = readStored<Product[] | null>('bob-products', null);
   if (!Array.isArray(stored) || stored.length === 0) return seedProducts;
 
-  const storedVersion = readStored<string>('bob-catalog-version', '1');
+  const storedVersion = String(readStored<string | number>('bob-catalog-version', '1'));
+  const normalized = stored
+    .filter((product) => product && typeof product.id === 'string')
+    .map((product) => ({ ...product, category: normalizeCategory(product.category) }));
+
   if (storedVersion !== CATALOG_VERSION) {
-    const custom = stored
-      .filter((product) => product && typeof product.id === 'string' && product.id.startsWith('custom-'))
-      .map((product) => ({ ...product, category: normalizeCategory(product.category) }));
-    return [...custom, ...seedProducts];
+    const storedById = new Map(normalized.map((product) => [product.id, product]));
+    const custom = normalized.filter((product) => product.id.startsWith('custom-'));
+    // Refresh catalog defaults, but keep any photo staff uploaded or pasted for a catalog product.
+    const refreshedCatalog = seedProducts.map((seed) => {
+      const previous = storedById.get(seed.id);
+      const staffPhoto =
+        storedVersion === '2' && previous?.image && !isLegacyCatalogPhoto(previous.image)
+          ? previous.image
+          : undefined;
+      return staffPhoto ? { ...seed, image: staffPhoto } : seed;
+    });
+    return [...custom, ...refreshedCatalog];
   }
 
-  return stored.map((product) => ({ ...product, category: normalizeCategory(product.category) }));
+  return normalized;
 }
 
 function App() {

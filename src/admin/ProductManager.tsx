@@ -1,7 +1,7 @@
 import { useRef, useState, type ChangeEvent, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { Check, Pencil, Search, Trash2, Upload } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
-import { categories, createProduct } from '../data/products';
+import { categories, createProduct, defaultCatalogImages } from '../data/products';
 import { productsFromCsv } from '../lib/csv';
 import { formatKES } from '../lib/format';
 import { fileToCompressedDataUrl } from '../lib/images';
@@ -77,7 +77,7 @@ export function ProductManager({ products, setProducts }: ProductManagerProps) {
       return;
     }
 
-    const image = draft.image.trim() || undefined;
+    const image = draft.image.trim() || (editingId ? defaultCatalogImages[editingId] : undefined) || undefined;
     if (editingId) {
       setProducts((current) =>
         current.map((product) =>
@@ -114,6 +114,14 @@ export function ProductManager({ products, setProducts }: ProductManagerProps) {
       setFormMessage(`Added ${product.name} to the catalog.`);
     }
     setDraft(emptyDraft);
+    setUploadError('');
+  };
+
+  const catalogPhoto = editingId ? defaultCatalogImages[editingId] : '';
+  const usingCatalogPhoto = Boolean(catalogPhoto) && draft.image === catalogPhoto;
+
+  const resetPhoto = () => {
+    setDraft((current) => ({ ...current, image: catalogPhoto }));
     setUploadError('');
   };
 
@@ -262,8 +270,12 @@ export function ProductManager({ products, setProducts }: ProductManagerProps) {
               <div className="upload-preview">
                 <img src={draft.image} alt="Product photo preview" />
                 <div>
-                  <b>Photo ready</b>
-                  <small>Saved with this product when you submit.</small>
+                  <b>{usingCatalogPhoto ? 'Catalog photo' : 'Custom photo ready'}</b>
+                  <small>
+                    {usingCatalogPhoto
+                      ? 'Upload a file or paste a link to replace it on the storefront.'
+                      : 'Saved with this product and shown on the storefront.'}
+                  </small>
                 </div>
                 <button
                   type="button"
@@ -275,8 +287,9 @@ export function ProductManager({ products, setProducts }: ProductManagerProps) {
                 <button
                   type="button"
                   className="icon-button danger"
-                  onClick={() => setDraft((current) => ({ ...current, image: '' }))}
-                  aria-label="Remove product photo"
+                  onClick={resetPhoto}
+                  aria-label={catalogPhoto ? 'Reset to catalog photo' : 'Remove product photo'}
+                  title={catalogPhoto ? 'Reset to catalog photo' : 'Remove product photo'}
                 >
                   <Trash2 size={15} aria-hidden="true" />
                 </button>
@@ -294,6 +307,19 @@ export function ProductManager({ products, setProducts }: ProductManagerProps) {
               </p>
             )}
           </div>
+          <label>
+            Image URL
+            <input
+              type="url"
+              inputMode="url"
+              value={draft.image.startsWith('data:') ? '' : draft.image}
+              onChange={(event) => setDraft((current) => ({ ...current, image: event.target.value.trim() }))}
+              placeholder="https://example.com/product-photo.jpg"
+            />
+            <small className="field-help">
+              Paste a photo link or upload a file — either one replaces the catalog photo on the storefront.
+            </small>
+          </label>
 
           <button className="btn btn-primary full" type="submit">
             {editingId ? 'Save product' : 'Add product'} <Check size={16} aria-hidden="true" />
