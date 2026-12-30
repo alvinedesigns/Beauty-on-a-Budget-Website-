@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
-import type { Session } from '@supabase/supabase-js';
+import type { AuthError, Session } from '@supabase/supabase-js';
 import {
   ArrowRight,
   ChevronLeft,
@@ -11,7 +11,7 @@ import {
   Truck,
 } from 'lucide-react';
 import type { Banner, Offer, Order, Product } from '../types';
-import { supabase } from '../lib/supabase';
+import { isStaffUser, supabase } from '../lib/supabase';
 import { OfferManager } from './OfferManager';
 import { OrderManager } from './OrderManager';
 import { ProductManager } from './ProductManager';
@@ -34,6 +34,31 @@ const tabs = [
   { id: 'orders', label: 'Orders', icon: Truck },
 ] as const;
 
+const STAFF_ONLY_MESSAGE = 'That account does not have staff access to this workspace.';
+
+function describeAuthError(error: AuthError): string {
+  if (error.status === 429 || error.code === 'over_request_rate_limit') {
+    return 'Too many sign-in attempts. Wait a minute and try again.';
+  }
+  if (error.code === 'email_not_confirmed') {
+    return 'This email address has not been confirmed yet. Ask the store owner to confirm the staff account, then try again.';
+  }
+  if (error.code === 'weak_password') {
+    return 'That password is too weak. Use at least 8 characters with a mix of letters and numbers.';
+  }
+  if (
+    error.code === 'invalid_credentials' ||
+    error.code === 'invalid_grant' ||
+    error.code === 'user_not_found' ||
+    error.status === 400 ||
+    error.status === 401
+  ) {
+    return 'Invalid email or password.';
+  }
+  console.error('Unexpected staff sign-in error:', error.code ?? error.name);
+  return 'Sign-in is unavailable right now. Please try again.';
+}
+
 export function AdminScreen({
   products,
   setProducts,
@@ -46,33 +71,94 @@ export function AdminScreen({
   navigate,
 }: AdminScreenProps) {
   const [session, setSession] = useState<Session | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [signingIn, setSigningIn] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authMessage, setAuthMessage] = useState('');
   const [tab, setTab] = useState<'products' | 'offers' | 'orders'>('products');
 
   useEffect(() => {
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession));
-    return () => data.subscription.unsubscribe();
+    if (!supabase) {
+      setCheckingSession(false);
+      return;
+    }
+    const client = supabase;
+    let active = true;
+
+    const acceptSession = (nextSession: Session | null, announce: boolean) => {
+      if (!active) return;
+      if (nextSession && !isStaffUser(nextSession.user)) {
+        setSession(null);
+        if (announce) setAuthMessage(STAFF_ONLY_MESSAGE);
+        // Defer sign-out until after the auth callback so the client's lock is released.
+        setTimeout(() => void client.auth.signOut(), 0);
+        return;
+      }
+      setSession(nextSession);
+    };
+
+    client.auth.getSession().then(({ data }) => {
+      acceptSession(data.session, true);
+      if (active) setCheckingSession(false);
+    });
+
+    const { data } = client.auth.onAuthStateChange((_event, nextSession) => {
+      acceptSession(nextSession, false);
+    });
+
+    return () => {
+      active = false;
+      data.subscription.unsubscribe();
+    };
   }, []);
 
   const signIn = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setAuthMessage('');
     if (!supabase) {
-      setAuthMessage('Staff sign-in is ready, but the Supabase project is not connected to this workspace yet.');
+      setAuthMessage('Admin sign-in is not configured for this environment yet.');
       return;
     }
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) setAuthMessage(error.message);
+    setSigningIn(true);
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      if (error) {
+        setAuthMessage(describeAuthError(error));
+        return;
+      }
+      if (!isStaffUser(data.user)) {
+        await supabase.auth.signOut();
+        setSession(null);
+        setAuthMessage(STAFF_ONLY_MESSAGE);
+        return;
+      }
+      setPassword('');
+      setSession(data.session);
+    } finally {
+      setSigningIn(false);
+    }
   };
 
   const signOut = async () => {
+    setAuthMessage('');
     if (supabase) await supabase.auth.signOut();
     setSession(null);
   };
+
+  if (checkingSession) {
+    return (
+      <div className="admin-auth">
+        <div className="admin-auth-card glass-panel" role="status" aria-live="polite">
+          <img src="/Beauty_on_a_budget_logo.png" alt="Beauty On A Budget" width={150} height={42} />
+          <p>Checking your staff session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!session) {
     return (
@@ -115,8 +201,8 @@ export function AdminScreen({
                 {authMessage}
               </div>
             )}
-            <button className="btn btn-primary full" type="submit">
-              Sign in to admin <ArrowRight size={16} aria-hidden="true" />
+            <button className="btn btn-primary full" type="submit" disabled={signingIn}>
+              {signingIn ? 'Signing in...' : 'Sign in to admin'} <ArrowRight size={16} aria-hidden="true" />
             </button>
           </form>
           <small>Staff access is secured through Supabase email and password sign-in.</small>
